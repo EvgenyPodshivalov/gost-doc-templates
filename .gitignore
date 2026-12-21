@@ -2,10 +2,11 @@
 work/
 *.local.md
 
-# Сборка
+# Сборка и архивы скилла
 *.docx
 *.pdf
 *.odt
+*.skill
 !templates/**/*-reference.docx
 
 # Временные файлы редакторов и офисных пакетов
@@ -19,9 +20,13 @@ work/
 .DS_Store
 Thumbs.db
 desktop.ini
+__pycache__/
+*.pyc
 
-# Окружение
+# Окружение и локальные агенты
 .venv/
 node_modules/
 .idea/
 .vscode/
+.claude/
+.agents/
