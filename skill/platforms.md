@@ -43,7 +43,7 @@ Custom GPT: содержимое `SKILL.md` без YAML-заголовка вс�
 
 Встроенный чат LM Studio: откройте настройки пресета и вставьте `SKILL.md` без YAML-заголовка в поле системного промпта.
 
-Клиенты поверх локального сервера (Open WebUI, AnythingLLM, Msty): подключите сервер LM Studio или Ollama, задайте `SKILL.md` без YAML-заголовка как системный промпт рабочего пространства, а `reference/pmi-structure.md`, `reference/doc-structures.md` и шаблоны загрузите в Knowledge / Workspace Documents (RAG). В чистом Ollama системный промпт можно зашить через директиву `SYSTEM` в `Modelfile`.
+Клиенты поверх локального сервера, такие как Open WebUI, AnythingLLM и Msty: подключите сервер LM Studio или Ollama, задайте `SKILL.md` без YAML-заголовка как системный промпт рабочего пространства, а `reference/pmi-structure.md`, `reference/doc-structures.md` и шаблоны загрузите в Knowledge или Workspace Documents. В чистом Ollama системный промпт можно зашить через директиву `SYSTEM` в `Modelfile`.
 
 Две оговорки для локальных моделей на 7–14 млрд параметров: обязательно прогоните четыре контрольных вопроса ниже, а из-за короткого активного контекста заполняйте крупные документы (ПМИ, пояснительную записку, руководства) по одному разделу за запрос.
 

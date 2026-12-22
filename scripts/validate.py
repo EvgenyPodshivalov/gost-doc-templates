@@ -98,8 +98,9 @@ def main() -> int:
             if rel.name != "release-checklist.md" and ("{{" in rem or "}}" in rem):
                 errors.append(f"{rel}:{lineno}: непарная или некорректная заглушка: {stripped[:80]}")
 
-    # 4. Стоп-слова в docs/, целостность таблиц и проверка IPv4 адресов
-    for f in sorted((ROOT / "docs").rglob("*.md")):
+    # 4. Стоп-слова в docs/ и корневом README.md, целостность таблиц и проверка IPv4 адресов
+    stop_targets = sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
+    for f in stop_targets:
         for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             sm = STOP_RE.findall(line)
             if sm:

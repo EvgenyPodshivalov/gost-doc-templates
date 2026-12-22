@@ -1,9 +1,10 @@
 name: Validate Templates & Skill
 
+# Автозапуск на push/PR временно отключён, пока на аккаунте GitHub действует
+# биллинговая блокировка Actions (задача не стартовала и оставляла красный крест
+# перед читателями). Локальная проверка перед пушем: python3 scripts/validate.py
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   validate:
