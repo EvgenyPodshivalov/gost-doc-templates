@@ -94,6 +94,8 @@ def _check_reference_styles(ref_doc: pathlib.Path, errors: list[str]) -> None:
     with zipfile.ZipFile(ref_doc) as zf:
         doc_root = ET.fromstring(zf.read("word/document.xml"))
         styles_root = ET.fromstring(zf.read("word/styles.xml"))
+        settings_xml = zf.read("word/settings.xml").decode("utf-8")
+        font_table_xml = zf.read("word/fontTable.xml").decode("utf-8")
     sect = doc_root.find(f".//{W_NS}sectPr")
     if sect is None:
         errors.append("В templates/gost-reference.docx отсутствует sectPr")
@@ -104,38 +106,72 @@ def _check_reference_styles(ref_doc: pathlib.Path, errors: list[str]) -> None:
         errors.append("В templates/gost-reference.docx неверный формат листа A4 (ожидалось 11906×16838 dxa)")
     expected_mar = {"left": "1701", "right": "850", "top": "1134", "bottom": "1134"}
     if pgmar is None or any(pgmar.attrib.get(f"{W_NS}{k}") != v for k, v in expected_mar.items()):
-        errors.append("В templates/gost-reference.docx неверные поля ГОСТ (ожидалось 30/15/20/20 мм)")
+        errors.append("В templates/gost-reference.docx неверные поля (ожидалось 30/15/20/20 мм)")
+
+    if 'updateFields' not in settings_xml or 'val="true"' not in settings_xml:
+        errors.append("gost-reference.docx: в word/settings.xml отсутствует updateFields=true для автообновления TOC")
+    if 'ru-RU' not in settings_xml:
+        errors.append("gost-reference.docx: в word/settings.xml не задана локаль ru-RU")
+    styles_raw = ET.tostring(styles_root, encoding="unicode")
+    for bad_lang in ("zh-CN", "ar-SA"):
+        if bad_lang in styles_raw:
+            errors.append(f"gost-reference.docx: в word/styles.xml остался язык {bad_lang}")
 
     styles = {s.attrib.get(f"{W_NS}styleId"): s for s in styles_root.findall(f"{W_NS}style")}
     for sid in ("BodyText", "FirstParagraph"):
-        ind = styles[sid].find(f".//{W_NS}ind") if sid in styles else None
+        st = styles.get(sid)
+        ind = st.find(f".//{W_NS}ind") if st is not None else None
         if ind is None or ind.attrib.get(f"{W_NS}firstLine") != "709":
-            errors.append(f"gost-reference.docx: в стиле {sid} отсутствует абзацный отступ 1,25 см (firstLine=709)")
+            errors.append(f"gost-reference.docx: в стиле {sid} отсутствует абзацный отступ 1,25 см (firstLine=709, п. 5.1.4)")
+        if st is not None:
+            sp = st.find(f".//{W_NS}spacing")
+            jc = st.find(f".//{W_NS}jc")
+            sz = st.find(f".//{W_NS}sz")
+            if sp is None or sp.attrib.get(f"{W_NS}line") != "360":
+                errors.append(f"gost-reference.docx: в стиле {sid} отсутствует полуторный интервал (line=360)")
+            if jc is None or jc.attrib.get(f"{W_NS}val") != "both":
+                errors.append(f"gost-reference.docx: в стиле {sid} нет выравнивания по ширине (jc=both)")
+            if sz is None or sz.attrib.get(f"{W_NS}val") != "28":
+                errors.append(f"gost-reference.docx: в стиле {sid} не задан кегль 14 пт (sz=28)")
     c_ind = styles["Compact"].find(f".//{W_NS}ind") if "Compact" in styles else None
     if c_ind is None or c_ind.attrib.get(f"{W_NS}firstLine") != "0":
         errors.append("gost-reference.docx: в стиле Compact должен быть явный сброс firstLine=0")
     tbl = styles.get("Table")
     tbl_borders = tbl.find(f".//{W_NS}tblBorders") if tbl is not None else None
     if tbl_borders is None:
-        errors.append("gost-reference.docx: в стиле Table отсутствует сетка tblBorders (п. 6.8 ГОСТ Р 2.105-2019)")
+        errors.append("gost-reference.docx: в стиле Table отсутствует сетка tblBorders (п. 6.8.5 ГОСТ Р 2.105-2019)")
     else:
         for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
             el = tbl_borders.find(f"{W_NS}{side}")
             if el is None or el.attrib.get(f"{W_NS}val") != "single":
                 errors.append(f"gost-reference.docx: в стиле Table отсутствует граница {side}=single")
-    for hsid in ("Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "TOCHeading"):
-        st = styles.get(hsid)
+        fr_bottom = tbl.find(f".//{W_NS}tblStylePr[@{W_NS}type='firstRow']//{W_NS}bottom")
+        if fr_bottom is None or fr_bottom.attrib.get(f"{W_NS}val") != "double":
+            errors.append("gost-reference.docx: в стиле Table отсутствует двойная линия под головкой (п. 6.8.5)")
+    for hsid, st in styles.items():
+        if (
+            hsid.startswith("Heading")
+            or hsid in ("Title", "TitleChar", "Subtitle", "SubtitleChar", "TOCHeading", "Hyperlink")
+        ):
+            raw_st = ET.tostring(st, encoding="unicode")
+            for bad_theme in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme", "themeColor", "themeShade"):
+                if bad_theme in raw_st:
+                    errors.append(f"gost-reference.docx: в стиле {hsid} осталась тема {bad_theme}")
+            rf = st.find(f".//{W_NS}rFonts")
+            if rf is None or rf.attrib.get(f"{W_NS}ascii") != "Times New Roman":
+                errors.append(f"gost-reference.docx: в стиле {hsid} не задан явный шрифт Times New Roman")
+            col = st.find(f".//{W_NS}color")
+            if col is None or col.attrib.get(f"{W_NS}val") != "000000":
+                errors.append(f"gost-reference.docx: в стиле {hsid} цвет не 000000")
+    for msid in ("SourceCode", "VerbatimChar"):
+        st = styles.get(msid)
         if st is None:
+            errors.append(f"gost-reference.docx: отсутствует стиль {msid}")
             continue
-        raw_st = ET.tostring(st, encoding="unicode")
-        for bad_theme in ("asciiTheme", "hAnsiTheme", "themeColor", "themeShade"):
-            if bad_theme in raw_st:
-                errors.append(f"gost-reference.docx: в стиле {hsid} осталась тема {bad_theme}")
         rf = st.find(f".//{W_NS}rFonts")
-        if rf is None or rf.attrib.get(f"{W_NS}ascii") != "Times New Roman":
-            errors.append(f"gost-reference.docx: в стиле {hsid} не задан явный шрифт Times New Roman")
-    if "SourceCode" not in styles:
-        errors.append("gost-reference.docx: отсутствует стиль SourceCode")
+        mono_font = rf.attrib.get(f"{W_NS}ascii") if rf is not None else None
+        if not mono_font or mono_font not in font_table_xml:
+            errors.append(f"gost-reference.docx: шрифт '{mono_font}' из стиля {msid} отсутствует в word/fontTable.xml")
 
 
 def fail(errors: list[str]) -> int:
@@ -220,7 +256,7 @@ def main() -> int:
                 if (
                     not in_code
                     and stripped
-                    and not stripped.startswith(("#", "|", "<!--", "-->", "-", "*", "1.", "2.", "3."))
+                    and not stripped.startswith(("#", "|", "<!--", "-->", "-", "* "))
                 ):
                     _check_prose_block(rel, lineno, "тело шаблона", stripped, errors)
 
@@ -235,9 +271,11 @@ def main() -> int:
                     )
 
             rem = PLACEHOLDER_RE.sub("", line)
-            if rel.name != "release-checklist.md" and ("{{" in rem or "}}" in rem):
+            if "{{" in rem or "}}" in rem:
                 errors.append(f"{rel}:{lineno}: непарная или некорректная заглушка: {stripped[:80]}")
         _flush_hint()
+        if rel.name == "release-checklist.md" and any(ln.startswith(">") for ln in txt.splitlines()):
+            errors.append(f"{rel}: в release-checklist.md не должно быть строк подсказок '>'")
 
     # 4. Стоп-слова во всех .md (docs/, README, CONTRIBUTING, skill/), слова-отмычки и двойная точка после кода
     stop_targets = (
@@ -298,7 +336,7 @@ def main() -> int:
                 octets = [int(x) for x in m.groups()]
                 prefix = line[max(0, m.start() - 25):m.start()].lower()
                 if all(x <= 20 for x in octets) and any(
-                    tok in prefix for tok in ("п.", "пп.", "гост", "и ")
+                    tok in prefix for tok in ("п.", "пп.", "гост")
                 ):
                     continue
                 if octets[:3] == [192, 0, 2]:
@@ -314,7 +352,9 @@ def main() -> int:
     else:
         _check_reference_styles(ref_doc, errors)
 
-        if pandoc:
+        if not pandoc:
+            errors.append("pandoc не найден в PATH — проверка сборки всех 18 шаблонов обязательна")
+        else:
             with tempfile.TemporaryDirectory() as tmpdir:
                 out_docx = pathlib.Path(tmpdir) / "validate_out.docx"
                 for f in tmpl_files:
@@ -339,6 +379,15 @@ def main() -> int:
                         continue
                     with zipfile.ZipFile(out_docx) as zf:
                         dxml = zf.read("word/document.xml").decode("utf-8")
+                        sroot_out = ET.fromstring(zf.read("word/styles.xml"))
+                    style_ids = [s.attrib.get(f"{W_NS}styleId", "") for s in sroot_out.findall(f"{W_NS}style")]
+                    dup_sids = [k for k, c in collections.Counter(style_ids).items() if c > 1]
+                    if dup_sids:
+                        errors.append(f"{rel_t}: дубликат styleId в собранном DOCX: {', '.join(dup_sids)}")
+                    if "СОДЕРЖАНИЕ_СОБИРАЕТСЯ_ПРИ_КОНВЕРТАЦИИ" in dxml:
+                        errors.append(f"{rel_t}: в собранном DOCX остался необработанный маркер оглавления")
+                    if "<!--" in dxml:
+                        errors.append(f"{rel_t}: в собранном DOCX остался HTML-комментарий")
                     if f.name != "release-checklist.md" and "Как заполнять" in dxml:
                         errors.append(f"{rel_t}: в собранном DOCX осталась подсказка 'Как заполнять'")
                     if rel_t in TOC_EXPECTED_TEMPLATES and "TOC \\o" not in dxml:

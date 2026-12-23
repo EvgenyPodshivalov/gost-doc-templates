@@ -20,9 +20,9 @@ end
 
 function Header(el)
   if FORMAT:match("docx") and el.level == 2 then
-    local title = pandoc.utils.stringify(el)
+    local title = pandoc.utils.stringify(el):gsub("^%s+", ""):gsub("%s+$", "")
     if PRETEXT_HEADERS[title] then
-      return pandoc.Div({ pandoc.Para(el.content) }, pandoc.Attr(el.identifier, {}, { ["custom-style"] = "TOCHeading" }))
+      return pandoc.Div({ pandoc.Para(el.content) }, pandoc.Attr(el.identifier, {}, { ["custom-style"] = "TOC Heading" }))
     end
   end
 end
@@ -35,7 +35,7 @@ function Para(el)
         "openxml",
         '<w:p>' ..
         '<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>' ..
-        '<w:r><w:instrText xml:space="preserve">TOC \\o &quot;2-4&quot; \\h \\z \\u</w:instrText></w:r>' ..
+        '<w:r><w:instrText xml:space="preserve"> TOC \\o &quot;2-4&quot; \\h \\z \\u </w:instrText></w:r>' ..
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' ..
         '<w:r><w:t>Обновите поле оглавления в Word (Правая кнопка мыши — Обновить поле или Ctrl+A, затем F9)</w:t></w:r>' ..
         '<w:r><w:fldChar w:fldCharType="end"/></w:r>' ..
