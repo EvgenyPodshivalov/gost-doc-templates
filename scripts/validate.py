@@ -8,21 +8,134 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-# Существительное «данные» допустимо; отфильтровываем указательное местоимение «данный» и канцелярит.
+# Существительное «данные» допустимо; отфильтровываем указательное местоимение «данный», канцелярит и слова-отмычки.
 STRICT_STOPWORDS = [
     "является", "являются", "представляет собой", "представляют собой",
     "в рамках", "в целях", "данный", "данная", "данное",
     "данного", "данной", "данном", "указанный", "указанная", "указанное",
     "указанных", "указанного", "указанной",
+    "таким образом", "кроме того", "в свою очередь",
 ]
 STOP_RE = re.compile(r"\b(" + "|".join(STRICT_STOPWORDS) + r")\b", re.IGNORECASE)
+CRUTCH_RE = re.compile(r"\b([а-яё]*контур[а-яё]*|артефакт[а-яё]*)\b", re.IGNORECASE)
+DOUBLE_DOT_CODE_RE = re.compile(r"`[^`\n]+\.[*_]*`\.")
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 IPV4_RE = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
 PLACEHOLDER_RE = re.compile(r"\{\{[А-ЯЁA-Z0-9_]+\}\}")
+GOST_REF_RE = re.compile(r"\b(?:ГОСТ|п\.\s*\d)")
+# Служебные русские основы, которые не считаются локальным эхом
+STEM_SKIP = {
+    "котор", "такой", "такая", "такое", "такие", "таких", "таким", "такого",
+    "этот", "этого", "этому", "этом", "этой", "этих", "этим", "этими",
+    "чтобы", "потом", "потому", "когда", "после", "перед", "между", "через",
+    "внутри", "только", "также", "очень", "более", "менее", "сразу", "часто",
+    "нужно", "можно", "нельзя", "должн", "может", "могут", "будет", "будут",
+    "если", "либо", "даже", "всего", "своей", "своих", "своим", "один",
+    "одной", "одном", "други", "друго", "здесь", "кажд", "пока", "почти",
+    "выше", "ниже", "вмест", "кроме", "однак", "поэто", "тогда", "тепер",
+    "любой", "любые", "любых", "любым", "новую", "новых", "новый", "часть",
+    "данны", "данн", "разд", "пункт", "табли", "строк", "работ", "делат",
+    "пишут", "берут", "стоит", "прове", "докум", "систе", "прогр", "испыт",
+    "требо", "станд", "заказ", "шабло", "разде", "компл", "руков", "экспл",
+    "сцена", "прото", "коман", "разра", "поста", "стенд", "режим", "функц",
+    "опера", "польз", "проце", "трасс", "верси", "номер", "файл", "заглу",
+    "сборк", "правк", "описа", "прави", "приём", "подго", "обесп", "выпол",
+    "поряд", "услов", "соотв", "крите", "запол", "проду", "основ", "значе",
+    "входя", "выход", "резул", "списо", "приме", "обяза", "включ", "средс",
+    "инфор", "запис", "измен", "лист", "объём", "задан", "конфи", "архив",
+    "прило", "форм", "облад", "наиме", "обозн", "оформ", "указы", "читат",
+    "источ", "контр", "дейст", "админ", "секре", "парол", "ролев", "досту",
+    "учётн", "средн", "техни", "автом", "подси", "взаим", "переч", "сведе",
+    "замеч", "запрос", "ошибк", "сообщ", "этапа", "сроки", "органи", "ответ",
+    "реали", "наст", "прош", "данн", "также", "будет", "нужно", "даже",
+}
+TOC_EXPECTED_TEMPLATES = {
+    "templates/pmi/pmi-gost-r-59795.md",
+    "templates/design/explanatory-note-gost-r-59795.md",
+    "templates/design/automated-functions-gost-r-59795.md",
+    "templates/design/task-statement-gost-r-59795.md",
+    "templates/design/system-description-gost-r-59795.md",
+    "templates/guides/user-guide-gost-r-59795.md",
+    "templates/guides/admin-guide-gost-19.503.md",
+    "templates/guides/programmer-guide-gost-19.504.md",
+    "templates/guides/user-guide-gost-19.505.md",
+}
+
+
+def _check_prose_block(rel: pathlib.Path, lineno: int, label: str, text: str, errors: list[str]) -> None:
+    vis = re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", text).strip()
+    if len(vis) > 1050:
+        errors.append(f"{rel}:{lineno}: {label} превышает 1050 симв. ({len(vis)})")
+    semicolons = vis.count(";")
+    gost_refs = len(GOST_REF_RE.findall(vis))
+    if semicolons >= 5 or (len(vis) > 550 and gost_refs >= 7):
+        errors.append(f"{rel}:{lineno}: {label} — справочный каталог ГОСТ в одном абзаце ({len(vis)} симв., ГОСТ/п.={gost_refs})")
+    no_code = re.sub(r"`[^`]+`", " ", vis)
+    counts: collections.Counter[str] = collections.Counter()
+    samples: dict[str, str] = {}
+    for w in re.findall(r"[а-яё]{5,}", no_code.lower()):
+        st = w[:5]
+        if st in STEM_SKIP or w[:6] in STEM_SKIP or w in STEM_SKIP:
+            continue
+        counts[st] += 1
+        samples.setdefault(st, w)
+    for st, cnt in counts.items():
+        if cnt >= 4:
+            errors.append(f"{rel}:{lineno}: {label} — локальный повтор основы «{samples[st]}» ({cnt} раз)")
+
+
+def _check_reference_styles(ref_doc: pathlib.Path, errors: list[str]) -> None:
+    with zipfile.ZipFile(ref_doc) as zf:
+        doc_root = ET.fromstring(zf.read("word/document.xml"))
+        styles_root = ET.fromstring(zf.read("word/styles.xml"))
+    sect = doc_root.find(f".//{W_NS}sectPr")
+    if sect is None:
+        errors.append("В templates/gost-reference.docx отсутствует sectPr")
+        return
+    pgsz = sect.find(f"{W_NS}pgSz")
+    pgmar = sect.find(f"{W_NS}pgMar")
+    if pgsz is None or pgsz.attrib.get(f"{W_NS}w") != "11906" or pgsz.attrib.get(f"{W_NS}h") != "16838":
+        errors.append("В templates/gost-reference.docx неверный формат листа A4 (ожидалось 11906×16838 dxa)")
+    expected_mar = {"left": "1701", "right": "850", "top": "1134", "bottom": "1134"}
+    if pgmar is None or any(pgmar.attrib.get(f"{W_NS}{k}") != v for k, v in expected_mar.items()):
+        errors.append("В templates/gost-reference.docx неверные поля ГОСТ (ожидалось 30/15/20/20 мм)")
+
+    styles = {s.attrib.get(f"{W_NS}styleId"): s for s in styles_root.findall(f"{W_NS}style")}
+    for sid in ("BodyText", "FirstParagraph"):
+        ind = styles[sid].find(f".//{W_NS}ind") if sid in styles else None
+        if ind is None or ind.attrib.get(f"{W_NS}firstLine") != "709":
+            errors.append(f"gost-reference.docx: в стиле {sid} отсутствует абзацный отступ 1,25 см (firstLine=709)")
+    c_ind = styles["Compact"].find(f".//{W_NS}ind") if "Compact" in styles else None
+    if c_ind is None or c_ind.attrib.get(f"{W_NS}firstLine") != "0":
+        errors.append("gost-reference.docx: в стиле Compact должен быть явный сброс firstLine=0")
+    tbl = styles.get("Table")
+    tbl_borders = tbl.find(f".//{W_NS}tblBorders") if tbl is not None else None
+    if tbl_borders is None:
+        errors.append("gost-reference.docx: в стиле Table отсутствует сетка tblBorders (п. 6.8 ГОСТ Р 2.105-2019)")
+    else:
+        for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = tbl_borders.find(f"{W_NS}{side}")
+            if el is None or el.attrib.get(f"{W_NS}val") != "single":
+                errors.append(f"gost-reference.docx: в стиле Table отсутствует граница {side}=single")
+    for hsid in ("Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "TOCHeading"):
+        st = styles.get(hsid)
+        if st is None:
+            continue
+        raw_st = ET.tostring(st, encoding="unicode")
+        for bad_theme in ("asciiTheme", "hAnsiTheme", "themeColor", "themeShade"):
+            if bad_theme in raw_st:
+                errors.append(f"gost-reference.docx: в стиле {hsid} осталась тема {bad_theme}")
+        rf = st.find(f".//{W_NS}rFonts")
+        if rf is None or rf.attrib.get(f"{W_NS}ascii") != "Times New Roman":
+            errors.append(f"gost-reference.docx: в стиле {hsid} не задан явный шрифт Times New Roman")
+    if "SourceCode" not in styles:
+        errors.append("gost-reference.docx: отсутствует стиль SourceCode")
 
 
 def fail(errors: list[str]) -> int:
@@ -68,9 +181,20 @@ def main() -> int:
 
         prev_gt = False
         in_code = False
+        hint_buf: list[str] = []
+        hint_start = 0
+
+        def _flush_hint() -> None:
+            nonlocal hint_start
+            if hint_buf:
+                _check_prose_block(rel, hint_start, "подсказка '>'", " ".join(hint_buf), errors)
+                hint_buf.clear()
+                hint_start = 0
+
         for lineno, line in enumerate(txt.splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("```"):
+                _flush_hint()
                 in_code = not in_code
             if not in_code and line.startswith(">"):
                 if not prev_gt and "**Как заполнять.**" not in line:
@@ -80,9 +204,25 @@ def main() -> int:
                 sm = STOP_RE.findall(line)
                 if sm:
                     errors.append(f"{rel}:{lineno}: стоп-слово в пояснении ({', '.join(sm)})")
+                inner = line[1:].lstrip()
+                if not inner or inner.startswith(("-", "* ")):
+                    _flush_hint()
+                    if inner:
+                        _check_prose_block(rel, lineno, "пункт подсказки '>'", inner, errors)
+                else:
+                    if not hint_buf:
+                        hint_start = lineno
+                    hint_buf.append(inner)
                 prev_gt = True
             else:
+                _flush_hint()
                 prev_gt = False
+                if (
+                    not in_code
+                    and stripped
+                    and not stripped.startswith(("#", "|", "<!--", "-->", "-", "*", "1.", "2.", "3."))
+                ):
+                    _check_prose_block(rel, lineno, "тело шаблона", stripped, errors)
 
             if not in_code and stripped.startswith("|") and stripped.endswith("|"):
                 cells = [c.strip() for c in re.split(r"(?<!\\)\|", stripped)[1:-1]]
@@ -97,16 +237,34 @@ def main() -> int:
             rem = PLACEHOLDER_RE.sub("", line)
             if rel.name != "release-checklist.md" and ("{{" in rem or "}}" in rem):
                 errors.append(f"{rel}:{lineno}: непарная или некорректная заглушка: {stripped[:80]}")
+        _flush_hint()
 
-    # 4. Стоп-слова в docs/ и корневом README.md, целостность таблиц и проверка IPv4 адресов
-    stop_targets = sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]
+    # 4. Стоп-слова во всех .md (docs/, README, CONTRIBUTING, skill/), слова-отмычки и двойная точка после кода
+    stop_targets = (
+        sorted((ROOT / "docs").rglob("*.md"))
+        + sorted((ROOT / "skill").rglob("*.md"))
+        + [ROOT / "README.md", ROOT / "CONTRIBUTING.md"]
+    )
     for f in stop_targets:
+        rel_f = f.relative_to(ROOT)
+        in_code = False
         for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                continue
+            # В CONTRIBUTING.md:13 и skill/SKILL.md:68 сами стоп-слова перечислены в кавычках как стоп-лист
+            if (rel_f.name == "CONTRIBUTING.md" and "убираются" in line) or (
+                rel_f.name == "SKILL.md" and "убирай канцелярит" in line
+            ):
+                continue
             sm = STOP_RE.findall(line)
             if sm:
-                errors.append(f"{f.relative_to(ROOT)}:{lineno}: стоп-слово ({', '.join(sm)})")
+                errors.append(f"{rel_f}:{lineno}: стоп-слово ({', '.join(sm)})")
 
     for f in md_files:
+        rel_f = f.relative_to(ROOT)
         in_code = False
         table_cols: int | None = None
         for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
@@ -115,6 +273,12 @@ def main() -> int:
                 in_code = not in_code
                 table_cols = None
                 continue
+            if not in_code:
+                cm = CRUTCH_RE.findall(line)
+                if cm:
+                    errors.append(f"{rel_f}:{lineno}: слово-отмычка ({', '.join(cm)})")
+                if DOUBLE_DOT_CODE_RE.search(line):
+                    errors.append(f"{rel_f}:{lineno}: двойная точка после inline-кода")
             if not in_code and stripped.startswith("|"):
                 if not stripped.endswith("|"):
                     errors.append(f"{f.relative_to(ROOT)}:{lineno}: незакрытая строка таблицы '|'")
@@ -141,22 +305,20 @@ def main() -> int:
                     continue
                 errors.append(f"{f.relative_to(ROOT)}:{lineno}: посторонний IPv4 '{m.group(0)}'")
 
-    # 5. Эталон gost-reference.docx (формат A4 и поля ГОСТ) + пробная сборка всех шаблонов через pandoc
+    # 5. Эталон gost-reference.docx (формат A4, поля ГОСТ, стили OpenXML) + пробная сборка всех шаблонов через pandoc
     pandoc = shutil.which("pandoc")
     ref_doc = ROOT / "templates/gost-reference.docx"
     lua_flt = ROOT / "templates/gost-docx.lua"
     if not ref_doc.exists() or not lua_flt.exists():
         errors.append("Отсутствует templates/gost-reference.docx или templates/gost-docx.lua")
     else:
-        with zipfile.ZipFile(ref_doc) as zf:
-            ref_doc_xml = zf.read("word/document.xml").decode("utf-8")
-        if "pgSz" not in ref_doc_xml or "pgMar" not in ref_doc_xml:
-            errors.append("В templates/gost-reference.docx отсутствуют параметры листа A4 (pgSz) и полей ГОСТ (pgMar)")
+        _check_reference_styles(ref_doc, errors)
 
         if pandoc:
             with tempfile.TemporaryDirectory() as tmpdir:
                 out_docx = pathlib.Path(tmpdir) / "validate_out.docx"
                 for f in tmpl_files:
+                    rel_t = f.relative_to(ROOT).as_posix()
                     clean = "\n".join(
                         ln for ln in f.read_text(encoding="utf-8").splitlines() if not ln.startswith(">")
                     )
@@ -172,8 +334,15 @@ def main() -> int:
                     )
                     if proc.returncode != 0 or proc.stderr:
                         errors.append(
-                            f"{f.relative_to(ROOT)}: ошибка pandoc ({proc.returncode}): {proc.stderr.decode()}"
+                            f"{rel_t}: ошибка pandoc ({proc.returncode}): {proc.stderr.decode()}"
                         )
+                        continue
+                    with zipfile.ZipFile(out_docx) as zf:
+                        dxml = zf.read("word/document.xml").decode("utf-8")
+                    if f.name != "release-checklist.md" and "Как заполнять" in dxml:
+                        errors.append(f"{rel_t}: в собранном DOCX осталась подсказка 'Как заполнять'")
+                    if rel_t in TOC_EXPECTED_TEMPLATES and "TOC \\o" not in dxml:
+                        errors.append(f"{rel_t}: в собранном DOCX отсутствует поле автооглавления TOC \\o")
 
     if errors:
         return fail(errors)

@@ -20,7 +20,8 @@ mkdir -p work
 cp templates/pmi/pmi-gost-r-59795.md work/PMI-mysystem-v0.1.md
 
 # 3. Заполнить поля и найти незакрытые заглушки
-grep -o '{{[^}]*}}' work/PMI-mysystem-v0.1.md | sort -u
+#    (маркер оглавления при сборке заменит Lua-фильтр)
+grep -o '{{[^}]*}}' work/PMI-mysystem-v0.1.md | grep -v '{{СОДЕРЖАНИЕ_СОБИРАЕТСЯ_ПРИ_КОНВЕРТАЦИИ}}' | sort -u
 
 # 4. Проверить репозиторий (если правили шаблоны) и пройти чек-лист сдачи
 python3 scripts/validate.py
@@ -37,7 +38,7 @@ pandoc work/PMI-mysystem-v1.0-clean.md -o work/PMI-mysystem-v1.0.docx \
 
 ```
 templates/
-  gost-reference.docx        опорный шаблон Word: шрифт 14 пт, поля ГОСТ, сетка таблиц
+  gost-reference.docx        опорный шаблон Word: шрифт 14 пт, отступ 1,25 см, поля ГОСТ, сетка таблиц
   gost-docx.lua              фильтр Pandoc: разрывы страниц и поле оглавления Word
   pmi/
     pmi-gost-r-59795.md      эталон ПМИ на автоматизированную систему
