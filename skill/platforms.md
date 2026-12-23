@@ -27,7 +27,7 @@ mkdir -p /tmp/gost-doc-writer && cp -R skill/SKILL.md skill/reference /tmp/gost-
 
 ## ChatGPT
 
-Custom GPT: содержимое `SKILL.md` без YAML-заголовка вставьте в поле Instructions (лимит поля — 8000 символов). Файлы `reference/pmi-structure.md`, `reference/doc-structures.md` и нужные шаблоны из `templates/` загрузите в Knowledge, чтобы модель сверяла состав разделов дословно.
+Custom GPT: содержимое `SKILL.md` без YAML-заголовка вставьте в поле Instructions (лимит поля равен 8000 символов). Файлы `reference/pmi-structure.md`, `reference/doc-structures.md` и нужные шаблоны из `templates/` загрузите в Knowledge, чтобы модель сверяла состав разделов дословно.
 
 Проекты в ChatGPT: инструкции проекта плюс те же файлы во вложениях.
 
@@ -37,7 +37,7 @@ Custom GPT: содержимое `SKILL.md` без YAML-заголовка вс�
 
 Через веб-интерфейс: первым сообщением отправьте содержимое `SKILL.md` без YAML-заголовка, следом задачу и при необходимости шаблон конкретного документа. При новом чате инструкции повторяются.
 
-Через API: текст `SKILL.md` без YAML-заголовка передаётся в сообщении с ролью `system`, задача — в `user`.
+Через API: текст `SKILL.md` без YAML-заголовка передаётся в сообщении с ролью `system`, задача в `user`.
 
 ## Локальные модели: LM Studio, Ollama и клиенты с базой знаний
 
